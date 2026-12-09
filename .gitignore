@@ -78,3 +78,6 @@ local_bookmarks.json
 # Firestore seeding (clé de compte de service = accès admin, ne JAMAIS commiter)
 /scripts/firestore-seed/service-account.json
 /scripts/firestore-seed/node_modules/
+
+# Android native build cache
+android/app/.cxx/
