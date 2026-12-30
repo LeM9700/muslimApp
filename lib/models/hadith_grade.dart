@@ -13,7 +13,8 @@ enum HadithGrade {
   /// Da'îf : au moins une condition manque.
   daif,
 
-  /// Degré absent ou non reconnu : on n'affiche pas de badge.
+  /// Degré absent ou non reconnu : le badge reprend le libellé brut de la
+  /// source, s'il existe.
   unknown;
 
   /// Libellé français affiché dans le badge.

@@ -1,4 +1,8 @@
 import 'adhan_mode.dart';
+import 'adhkar.dart';
+import 'fasting.dart';
+import 'friday_reminders.dart';
+import 'night_prayer_settings.dart';
 import 'prayer_schedule.dart';
 
 /// Réglages des notifications, modifiables par l'utilisateur.
@@ -20,6 +24,22 @@ class NotificationSettings {
   final bool hadithDaily;
   final bool quizDaily;
 
+  /// Prière de nuit (désactivée par défaut, indépendante de [prayersEnabled]).
+  final NightPrayerSettings night;
+
+  /// Rappels des jeûnes surérogatoires (la veille, après l'Isha).
+  final FastingSettings fasting;
+
+  /// Rappels du vendredi (al-Kahf, Jumu‘a).
+  final FridaySettings friday;
+
+  /// Rappels des adhkar du matin et du soir.
+  final AdhkarSettings adhkar;
+
+  /// Chronologie des prières sur l'écran verrouillé (widget iOS).
+  /// Désactivée par défaut ; ne demande pas l'autorisation de notifier.
+  final bool lockScreenWidget;
+
   const NotificationSettings({
     this.prayersEnabled = false,
     Map<Prayer, AdhanMode>? modes,
@@ -27,6 +47,11 @@ class NotificationSettings {
     this.methodId,
     this.hadithDaily = true,
     this.quizDaily = true,
+    this.night = const NightPrayerSettings(),
+    this.lockScreenWidget = false,
+    this.fasting = const FastingSettings(),
+    this.friday = const FridaySettings(),
+    this.adhkar = const AdhkarSettings(),
   }) : _modes = modes;
 
   // Champ privé + getter : permet un constructeur `const` avec un profil
@@ -52,6 +77,11 @@ class NotificationSettings {
     int? Function()? methodId,
     bool? hadithDaily,
     bool? quizDaily,
+    NightPrayerSettings? night,
+    bool? lockScreenWidget,
+    FastingSettings? fasting,
+    FridaySettings? friday,
+    AdhkarSettings? adhkar,
   }) {
     return NotificationSettings(
       prayersEnabled: prayersEnabled ?? this.prayersEnabled,
@@ -60,8 +90,23 @@ class NotificationSettings {
       methodId: methodId != null ? methodId() : this.methodId,
       hadithDaily: hadithDaily ?? this.hadithDaily,
       quizDaily: quizDaily ?? this.quizDaily,
+      night: night ?? this.night,
+      lockScreenWidget: lockScreenWidget ?? this.lockScreenWidget,
+      fasting: fasting ?? this.fasting,
+      friday: friday ?? this.friday,
+      adhkar: adhkar ?? this.adhkar,
     );
   }
+
+  /// Les notifications de prière (5 prières ou prière de nuit) ont besoin
+  /// du calendrier et de la position.
+  bool get needsCalendar =>
+      prayersEnabled ||
+      night.isActive ||
+      lockScreenWidget ||
+      fasting.isActive ||
+      friday.isActive ||
+      adhkar.isActive;
 
   /// Change le mode d'une seule prière.
   NotificationSettings withMode(Prayer prayer, AdhanMode mode) =>
@@ -71,6 +116,10 @@ class NotificationSettings {
   /// ensemble `prayers`. Une prière cochée devient « Notification » (le
   /// comportement qu'avait l'utilisateur), une prière décochée « Désactivé ».
   /// On ne bascule jamais un utilisateur existant sur l'adhan sans son accord.
+  ///
+  /// [⚠️ PROD] v1.3.0 → v1.4.0 : les clés `night`, `lockScreenWidget`,
+  /// `fasting`, `friday` et `adhkar` sont absentes des réglages existants :
+  /// tout reste désactivé.
   factory NotificationSettings.fromJson(Map<String, dynamic> json) {
     final reminder = json['reminderMinutes'] as int? ?? 0;
     return NotificationSettings(
@@ -80,6 +129,11 @@ class NotificationSettings {
       methodId: json['methodId'] as int?,
       hadithDaily: json['hadithDaily'] as bool? ?? true,
       quizDaily: json['quizDaily'] as bool? ?? true,
+      night: NightPrayerSettings.fromJson(json['night']),
+      lockScreenWidget: json['lockScreenWidget'] == true,
+      fasting: FastingSettings.fromJson(json['fasting']),
+      friday: FridaySettings.fromJson(json['friday']),
+      adhkar: AdhkarSettings.fromJson(json['adhkar']),
     );
   }
 
@@ -109,5 +163,10 @@ class NotificationSettings {
         'methodId': methodId,
         'hadithDaily': hadithDaily,
         'quizDaily': quizDaily,
+        'night': night.toJson(),
+        'lockScreenWidget': lockScreenWidget,
+        'fasting': fasting.toJson(),
+        'friday': friday.toJson(),
+        'adhkar': adhkar.toJson(),
       };
 }

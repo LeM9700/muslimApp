@@ -2,11 +2,18 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/adhkar.dart';
+import '../models/friday_reminders.dart';
 import '../models/notification_settings.dart';
+import '../models/shawwal_progress.dart';
 import '../models/prayer_schedule.dart';
 import '../repositories/aladhan_repository.dart';
 import '../repositories/prayer_settings_repository.dart';
+import 'hijri_converter.dart';
+import 'night_prayer_calculator.dart';
 import 'notification_gateway.dart';
+import 'prayer_timeline_builder.dart';
+import 'prayer_widget_gateway.dart';
 import 'prayer_notification_planner.dart';
 
 enum EnableOutcome { enabled, permissionDenied, noLocation }
@@ -26,6 +33,10 @@ class NotificationStatus {
   /// Horaires du jour (pour les afficher à côté de chaque interrupteur).
   final PrayerDay? today;
 
+  /// Rappel du dernier tiers de la nuit qui commence ce soir (garde-fou
+  /// appliqué), `null` si inconnu.
+  final DateTime? tonightLastThird;
+
   /// Vrai si les rappels sont activés mais qu'aucun horaire n'a pu être
   /// obtenu (hors connexion sans cache) : à signaler à l'utilisateur.
   final bool calendarUnavailable;
@@ -38,6 +49,7 @@ class NotificationStatus {
     required this.methodName,
     required this.today,
     required this.calendarUnavailable,
+    this.tonightLastThird,
   });
 }
 
@@ -53,10 +65,12 @@ class PrayerNotificationService {
     PrayerSettingsRepository? store,
     AladhanRepository? aladhan,
     NotificationGateway? gateway,
+    PrayerWidgetGateway? widget,
     DateTime Function()? clock,
   })  : _store = store ?? PrayerSettingsRepository(),
         _aladhan = aladhan ?? AladhanRepository(),
         _gateway = gateway ?? LocalNotificationGateway(),
+        _widget = widget ?? MethodChannelPrayerWidgetGateway(),
         _clock = clock ?? DateTime.now;
 
   static final PrayerNotificationService instance = PrayerNotificationService();
@@ -64,6 +78,7 @@ class PrayerNotificationService {
   final PrayerSettingsRepository _store;
   final AladhanRepository _aladhan;
   final NotificationGateway _gateway;
+  final PrayerWidgetGateway _widget;
   final DateTime Function() _clock;
 
   /// Re-télécharger le calendrier quand il couvre moins de N jours.
@@ -90,20 +105,25 @@ class PrayerNotificationService {
         (calendar == null || !calendar.matches(location, settings.methodId))) {
       // Afficher les horaires aide à choisir, même avant l'autorisation :
       // on télécharge le calendrier sans rien programmer.
-      await _calendarFor(location, settings.methodId, _clock());
+      await _calendarFor(location, settings, _clock());
       calendar = await _store.readCalendar();
     }
     final usable = location != null &&
         calendar != null &&
         calendar.matches(location, settings.methodId);
+    final todayIndex = usable ? _todayIndex(calendar.days) : -1;
+    final today = todayIndex < 0 ? null : calendar!.days[todayIndex];
     return NotificationStatus(
       settings: settings,
       location: location,
       hasPermission: await _gateway.hasPermission(),
       coveredUntil: _lastPlan.coveredUntil,
       methodName: usable ? calendar.methodName : _methodName,
-      today: usable ? _todayIn(calendar.days) : null,
-      calendarUnavailable: settings.prayersEnabled && _calendarUnavailable,
+      today: today,
+      calendarUnavailable: settings.needsCalendar && _calendarUnavailable,
+      tonightLastThird: today == null
+          ? null
+          : _lastThirdOf(calendar!.days, todayIndex, settings),
     );
   }
 
@@ -116,13 +136,77 @@ class PrayerNotificationService {
 
   /// Active les rappels de prière : demande l'autorisation au bon moment
   /// (geste explicite de l'utilisateur), comme le recommande Apple.
-  Future<EnableOutcome> enablePrayers() async {
+  Future<EnableOutcome> enablePrayers() =>
+      _enable((s) => s.copyWith(prayersEnabled: true));
+
+  /// Active la prière de nuit : mêmes prérequis que les 5 prières
+  /// (position pour les horaires, autorisation au moment du geste).
+  Future<EnableOutcome> enableNightPrayer() =>
+      _enable((s) => s.copyWith(night: s.night.copyWith(enabled: true)));
+
+  Future<EnableOutcome> _enable(
+    NotificationSettings Function(NotificationSettings) update,
+  ) async {
     if (await _store.readLocation() == null) return EnableOutcome.noLocation;
     final granted =
         await _gateway.hasPermission() || await _gateway.requestPermission();
     if (!granted) return EnableOutcome.permissionDenied;
     final settings = await _store.readSettings();
-    await _store.writeSettings(settings.copyWith(prayersEnabled: true));
+    await _store.writeSettings(update(settings));
+    await reschedule(force: true);
+    return EnableOutcome.enabled;
+  }
+
+  /// Active les rappels de jeûne (la veille, après l'Isha) : position
+  /// pour l'heure de l'Isha, autorisation au moment du geste.
+  Future<EnableOutcome> enableFasting() =>
+      _enable((s) => s.copyWith(fasting: s.fasting.copyWith(enabled: true)));
+
+  /// Active un rappel du vendredi (Dhuhr de la position pour la Jumu‘a).
+  Future<EnableOutcome> enableFriday(FridayReminder reminder) =>
+      _enable((s) => s.copyWith(friday: s.friday.toggle(reminder, true)));
+
+  /// Active le rappel des adhkar du matin ou du soir (heure du Fajr ou de
+  /// l'Asr : position nécessaire).
+  Future<EnableOutcome> enableAdhkar(AdhkarPeriod period) =>
+      _enable((s) => s.copyWith(adhkar: s.adhkar.toggle(period, true)));
+
+  /// Suivi des 6 jours de Chawwal (dernière année suivie).
+  Future<ShawwalProgress?> shawwalProgress() => _store.readShawwal();
+
+  /// Coche ou décoche la journée civile [date] comme jeûnée.
+  ///
+  /// Seuls les jours de Chawwal hors Aïd comptent (selon l'ajustement du
+  /// croyant). Une nouvelle année remplace l'ancien suivi. Quand l'objectif
+  /// est atteint (ou ne l'est plus), on reprogramme : le rappel de
+  /// mi-Chawwal disparaît (ou revient).
+  Future<ShawwalProgress> toggleShawwalDay(DateTime date) async {
+    final calendar = await _store.readCalendarSettings();
+    final h = HijriConverter.fromCivil(date, adjustment: calendar.hijriAdjustment);
+    if (h == null || h.month != 10 || h.day == 1) {
+      throw ArgumentError.value(date, 'date', 'pas un jour de Chawwal jeûnable');
+    }
+    final current = await _store.readShawwal();
+    final base = current != null && current.hijriYear == h.year
+        ? current
+        : ShawwalProgress(hijriYear: h.year);
+    final key = '${date.year}-${date.month.toString().padLeft(2, '0')}-'
+        '${date.day.toString().padLeft(2, '0')}';
+    final next = base.toggle(key);
+    await _store.writeShawwal(next);
+    if (base.isComplete != next.isComplete) await reschedule(force: true);
+    return next;
+  }
+
+  /// Réglages enregistrés, sans téléchargement (contrairement à [status]).
+  Future<NotificationSettings> readSettings() => _store.readSettings();
+
+  /// Active la chronologie sur l'écran verrouillé. Seule la position est
+  /// nécessaire : un widget n'a pas besoin de l'autorisation de notifier.
+  Future<EnableOutcome> enableLockScreenWidget() async {
+    if (await _store.readLocation() == null) return EnableOutcome.noLocation;
+    final settings = await _store.readSettings();
+    await _store.writeSettings(settings.copyWith(lockScreenWidget: true));
     await reschedule(force: true);
     return EnableOutcome.enabled;
   }
@@ -168,6 +252,19 @@ class PrayerNotificationService {
     _lastRun = now;
 
     final settings = await _store.readSettings();
+    final location = await _store.readLocation();
+    List<PrayerDay>? days;
+
+    // Le widget passe avant les notifications : il ne dépend pas de
+    // l'autorisation de notifier.
+    if (settings.lockScreenWidget && location != null) {
+      days = await _calendarFor(location, settings, now);
+      _calendarUnavailable = days.isEmpty;
+      await _publishWidget(days, location, now);
+    } else {
+      await _widget.clear();
+    }
+
     if (!await _gateway.hasPermission()) {
       // Sans autorisation, rien ne serait délivré : inutile de programmer.
       _lastPlan = PrayerPlan.empty;
@@ -178,17 +275,22 @@ class PrayerNotificationService {
     if (settings.hadithDaily) await _gateway.scheduleDaily(DailyNotification.hadith);
     if (settings.quizDaily) await _gateway.scheduleDaily(DailyNotification.quiz);
 
-    final location = await _store.readLocation();
-    if (!settings.prayersEnabled || location == null) {
+    if (!settings.needsCalendar || location == null) {
       _lastPlan = PrayerPlan.empty;
       return;
     }
 
-    final days = await _calendarFor(location, settings.methodId, now);
-    _calendarUnavailable = days.isEmpty;
+    if (days == null) {
+      days = await _calendarFor(location, settings, now);
+      _calendarUnavailable = days.isEmpty;
+    }
     final plan = PrayerNotificationPlanner.plan(
       days: days,
       settings: settings,
+      calendar: await _store.readCalendarSettings(),
+      shawwalCompletedYears: {
+        if (await _store.readShawwal() case final p? when p.isComplete) p.hijriYear,
+      },
       now: now,
       cityName: location.cityName,
     );
@@ -196,8 +298,27 @@ class PrayerNotificationService {
       await _gateway.schedulePrayer(n);
     }
     _lastPlan = plan;
-    debugPrint('Notifications : ${plan.notifications.length} rappels de prière '
+    debugPrint('Notifications : ${plan.notifications.length} rappels '
         'programmés jusqu’au ${plan.coveredUntil?.toLocal()}');
+  }
+
+  /// Publie la chronologie ; sans horaires (hors connexion sans cache),
+  /// le widget est vidé plutôt que de montrer des heures fausses.
+  Future<void> _publishWidget(
+    List<PrayerDay> days,
+    PrayerLocation location,
+    DateTime now,
+  ) async {
+    final timeline = PrayerTimelineBuilder.build(
+      days: days,
+      now: now,
+      cityName: location.cityName,
+    );
+    if (timeline.isEmpty) {
+      await _widget.clear();
+    } else {
+      await _widget.publish(timeline.encode());
+    }
   }
 
   /// Calendrier couvrant au moins [minDaysAhead] jours : cache si possible,
@@ -205,9 +326,10 @@ class PrayerNotificationService {
   /// cache même court vaut mieux que rien ; sans cache, liste vide.
   Future<List<PrayerDay>> _calendarFor(
     PrayerLocation location,
-    int? methodId,
+    NotificationSettings settings,
     DateTime now,
   ) async {
+    final methodId = settings.methodId;
     final cached = await _store.readCalendar();
     final cacheOk = cached != null && cached.matches(location, methodId);
     if (cacheOk &&
@@ -259,13 +381,23 @@ class PrayerNotificationService {
     }
   }
 
-  PrayerDay? _todayIn(List<PrayerDay> days) {
+  int _todayIndex(List<PrayerDay> days) {
     final now = _clock();
     final key = '${now.year}-${now.month.toString().padLeft(2, '0')}-'
         '${now.day.toString().padLeft(2, '0')}';
-    for (final d in days) {
-      if (d.dateKey == key) return d;
-    }
-    return null;
+    return days.indexWhere((d) => d.dateKey == key);
+  }
+
+  static DateTime? _lastThirdOf(
+    List<PrayerDay> days,
+    int index,
+    NotificationSettings settings,
+  ) {
+    final next = index + 1 < days.length ? days[index + 1] : null;
+    final night = NightPrayerCalculator.nightOf(days[index], next);
+    if (night == null) return null;
+    return NightPrayerCalculator.lastThird(night,
+            fajrMarginMinutes: settings.night.fajrMarginMinutes)
+        ?.at;
   }
 }

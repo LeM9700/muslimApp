@@ -24,6 +24,7 @@ lib/
 └── models/
 ```
 
+- **Hadith content**: [HadeethEnc.com](https://hadeethenc.com), displayed unmodified and credited wherever it appears, including in copied text.
 - **Data sources**: AlAdhan (prayer times), Quran.com API (text, translation, audio), HadeethEnc and Sunnah.com (hadiths), Cloud Firestore for curated content.
 - **Content moderation**: hadiths and quiz questions are only served once reviewed (`reviewed == true`). The [Firestore rules](firestore.rules) make all content read-only for the app and deny every other path by default.
 - **Notifications**: `prayer_notification_planner.dart` computes the schedule as plain data, independently of the notification plugin, so the planning logic is unit-tested without a device.

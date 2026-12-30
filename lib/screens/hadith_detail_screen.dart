@@ -3,7 +3,9 @@ import 'package:flutter/services.dart';
 
 import '../models/hadith.dart';
 import '../services/hadith_library_service.dart';
+import '../services/share_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/hadith_attribution.dart';
 import '../widgets/glass_widgets.dart';
 import '../widgets/hadith/grade_badge.dart';
 
@@ -19,6 +21,7 @@ class HadithDetailScreen extends StatefulWidget {
     super.key,
     required Hadith this.hadith,
     this.focusExplanation = false,
+    this.shareService,
   })  : hadithId = null,
         previewTitle = null,
         service = null;
@@ -30,6 +33,7 @@ class HadithDetailScreen extends StatefulWidget {
     required String this.hadithId,
     this.previewTitle,
     this.service,
+    this.shareService,
   })  : hadith = null,
         focusExplanation = false;
 
@@ -39,6 +43,9 @@ class HadithDetailScreen extends StatefulWidget {
   final String? hadithId;
   final String? previewTitle;
   final HadithLibraryService? service;
+
+  /// Injectable pour les tests.
+  final ShareService? shareService;
 
   /// Fait défiler directement jusqu'à l'explication : l'utilisateur qui a
   /// touché « Lire l'explication » ne doit pas avoir à la chercher.
@@ -65,12 +72,14 @@ class HadithDetailScreen extends StatefulWidget {
     BuildContext context, {
     required String hadithId,
     String? previewTitle,
+    HadithLibraryService? service,
   }) {
     return Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => HadithDetailScreen.byId(
           hadithId: hadithId,
           previewTitle: previewTitle,
+          service: service,
         ),
       ),
     );
@@ -160,6 +169,17 @@ class _HadithDetailScreenState extends State<HadithDetailScreen> {
           surfaceTintColor: Colors.transparent,
           title: const Text('Hadith'),
           actions: [
+            Builder(
+              builder: (buttonContext) => IconButton(
+                icon: const Icon(Icons.ios_share_rounded),
+                tooltip: 'Partager le hadith',
+                onPressed: () => (widget.shareService ?? ShareService()).shareHadith(
+                  hadith,
+                  origin: ShareService.originOf(buttonContext),
+                  context: context,
+                ),
+              ),
+            ),
             IconButton(
               icon: const Icon(Icons.copy_rounded),
               tooltip: 'Copier le hadith',
@@ -253,7 +273,7 @@ class _HadithDetailScreenState extends State<HadithDetailScreen> {
                 ),
               const SizedBox(height: 8),
               Text(
-                _creditFor(hadith.provider),
+                HadithAttribution.creditFor(hadith.provider),
                 textAlign: TextAlign.center,
                 style: textTheme.bodySmall?.copyWith(
                   color: AppColors.textSecondary,
@@ -267,29 +287,13 @@ class _HadithDetailScreenState extends State<HadithDetailScreen> {
   }
 
   Future<void> _copy(BuildContext context) async {
-    final buffer = StringBuffer()
-      ..writeln(hadith.displayText)
-      ..writeln()
-      ..write(hadith.source);
-    await Clipboard.setData(ClipboardData(text: buffer.toString()));
+    await Clipboard.setData(
+      ClipboardData(text: HadithAttribution.shareText(hadith)),
+    );
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Hadith copié')),
     );
-  }
-
-  static String _creditFor(HadithProvider provider) {
-    switch (provider) {
-      case HadithProvider.hadeethEnc:
-        return 'Traduction et explication : Encyclopédie des hadiths '
-            'traduits (HadeethEnc.com)';
-      case HadithProvider.nawawiLocal:
-        return 'Les 40 hadiths de l’imam An-Nawawî';
-      case HadithProvider.sunnah:
-        return 'Source : Sunnah.com';
-      case HadithProvider.other:
-        return '';
-    }
   }
 }
 

@@ -14,16 +14,10 @@ class HadithSummary {
 
   factory HadithSummary.fromJson(Map<String, dynamic> json) => HadithSummary(
         id: json['id'].toString(),
-        title: cleanTitle(json['title'] as String? ?? ''),
+        // Titre gardé tel quel (hors `\r` et espaces) : HadeethEnc interdit
+        // de modifier ses textes. Une coquille se signale à la source.
+        title: (json['title'] as String? ?? '').replaceAll('\r', '').trim(),
       );
-
-  /// Certains titres HadeethEnc sont des extraits coupés en milieu de
-  /// phrase (« ! Dis-moi… ») : on retire la ponctuation orpheline du début.
-  static String cleanTitle(String raw) => raw
-      .replaceAll('\r', '')
-      .trim()
-      .replaceFirst(RegExp(r'^[!?.,;:»)\]"\s]+'), '')
-      .trim();
 }
 
 /// Une page de résultats paginés.

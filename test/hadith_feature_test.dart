@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -13,6 +14,7 @@ import 'package:muslim_app/repositories/hadith_cache_repository.dart';
 import 'package:muslim_app/screens/hadith_detail_screen.dart';
 import 'package:muslim_app/services/daily_hadith_selector.dart';
 import 'package:muslim_app/services/hadith_service.dart';
+import 'package:muslim_app/utils/hadith_attribution.dart';
 import 'package:muslim_app/widgets/hadith/grade_badge.dart';
 import 'package:muslim_app/widgets/hadith/grade_info_sheet.dart';
 import 'package:muslim_app/widgets/hadith_card.dart';
@@ -216,6 +218,34 @@ void main() {
     });
   });
 
+  group('HadithAttribution', () {
+    test('texte copié : hadith entier, référence, degré et HadeethEnc.com',
+        () {
+      expect(
+        HadithAttribution.shareText(
+          HadeethEncRepository.parseHadith(_oneJson()),
+        ),
+        'D’après ‘Umar b. al‑Khattâb qui a dit :\n\n'
+        '« Les actes ne valent que par les intentions. »\n\n'
+        'Rapporté par Al Bukhârî et Muslim\n\n'
+        'Degré : Authentique\n\n'
+        'Traduction et explication : Encyclopédie des hadiths traduits '
+        '(HadeethEnc.com)',
+      );
+    });
+
+    test('origine inconnue : aucune ligne vide ni crédit inventé', () {
+      const hadith = Hadith(
+        id: 'x',
+        text: 'Texte',
+        source: '',
+        reviewed: true,
+      );
+      expect(HadithAttribution.shareText(hadith), 'Texte');
+      expect(HadithAttribution.siteNameFor(hadith.provider), isNull);
+    });
+  });
+
   group('HadithCacheRepository', () {
     final hadith = HadeethEncRepository.parseHadith(_oneJson());
 
@@ -236,6 +266,7 @@ void main() {
       for (final id in ['1', '2', '3', '4', '2']) {
         await cache.addRecent(
           HadeethEncRepository.parseHadith(_oneJson(id: id)),
+          now: DateTime(2026, 11, 20),
         );
       }
       final ids = (await cache.readRecent()).map((h) => h.id).toList();
@@ -347,6 +378,43 @@ void main() {
       expect(find.byType(InkWell), findsNothing);
     });
 
+    testWidgets('degré non classable : libellé brut de la source affiché',
+        (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: GradeBadge(grade: HadithGrade.unknown, rawLabel: 'Mursal'),
+        ),
+      ));
+      expect(find.text('Mursal'), findsOneWidget);
+    });
+
+    testWidgets('« Copier » place le texte et sa source dans le presse-papiers',
+        (tester) async {
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      await tester.pumpWidget(MaterialApp(
+        home: HadithDetailScreen(
+          hadith: HadeethEncRepository.parseHadith(_oneJson()),
+        ),
+      ));
+      await tester.tap(find.byTooltip('Copier le hadith'));
+      await tester.pump();
+      expect(copied, contains('HadeethEnc.com'));
+    });
+
     testWidgets('la carte affiche le hadith et ouvre l’explication',
         (tester) async {
       // Les appels HTTP simulés passent par de vrais Futures.
@@ -365,6 +433,7 @@ void main() {
       expect(find.text('Hadith du jour'), findsOneWidget);
       expect(find.textContaining('Les actes ne valent'), findsOneWidget);
       expect(find.text('Authentique'), findsOneWidget);
+      expect(find.text('Source : HadeethEnc.com'), findsOneWidget);
 
       await tester.tap(find.text('Lire l’explication complète'));
       // Pas de pumpAndSettle : le fond de l'écran de détail est animé en

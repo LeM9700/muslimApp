@@ -6,6 +6,7 @@ import '../models/hadith_category_tree.dart';
 import '../models/hadith_page.dart';
 import '../services/hadith_library_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/hadith_attribution.dart';
 import '../widgets/glass_widgets.dart';
 import '../widgets/hadith/theme_visuals.dart';
 import 'hadith_detail_screen.dart';
@@ -164,15 +165,29 @@ class _HadithCategoryScreenState extends State<HadithCategoryScreen> {
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
         sliver: SliverToBoxAdapter(
-          child: Semantics(
-            header: true,
-            child: Text(
-              'Hadiths',
-              style: Theme.of(context)
-                  .textTheme
-                  .titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w700),
-            ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(
+                  'Hadiths',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+              const SizedBox(height: 2),
+              // En tête et non en pied : la liste défile à l'infini, un
+              // crédit en bas ne serait presque jamais vu.
+              Text(
+                HadithAttribution.hadeethEncContent,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: AppColors.textSecondary,
+                    ),
+              ),
+            ],
           ),
         ),
       ),
