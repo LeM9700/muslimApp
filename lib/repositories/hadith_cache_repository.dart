@@ -25,6 +25,9 @@ class HadithCacheRepository {
   static const String _rootsKey = 'henc_roots_v1';
   static const String _allCategoriesKey = 'henc_categories_v1';
 
+  /// Date de chargement, ajoutée à chaque entrée des récents.
+  static const String _fetchedAtField = 'fetchedAt';
+
   /// Hadith du jour mis en cache pour [dateKey] (format AAAA-MM-JJ).
   Future<Hadith?> readDaily(String dateKey) async {
     final map = await _readMap(_dailyKey);
@@ -42,7 +45,20 @@ class HadithCacheRepository {
   }
 
   /// Hadiths récemment chargés, du plus récent au plus ancien.
-  Future<List<Hadith>> readRecent() async {
+  Future<List<Hadith>> readRecent() async =>
+      (await _readRecentMaps()).map(Hadith.fromMap).toList(growable: false);
+
+  /// Retire [hadithId] des récents (hadith retiré par la source).
+  Future<void> removeRecent(String hadithId) async {
+    final current = await _readRecentMaps();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _recentKey,
+      json.encode(current.where((m) => m['id'] != hadithId).toList()),
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> _readRecentMaps() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_recentKey);
     if (raw == null) return const [];
@@ -50,7 +66,6 @@ class HadithCacheRepository {
       final list = json.decode(raw) as List<dynamic>;
       return list
           .whereType<Map<String, dynamic>>()
-          .map(Hadith.fromMap)
           .toList(growable: false);
     } on Object {
       // Cache corrompu : on repart de zéro plutôt que de planter.
@@ -60,12 +75,13 @@ class HadithCacheRepository {
   }
 
   /// Ajoute [hadith] en tête des récents (sans doublon, plafonné).
-  Future<void> addRecent(Hadith hadith) async {
-    final current = await readRecent();
+  /// [now] date la copie, pour savoir quand la recharger (voir [findById]).
+  Future<void> addRecent(Hadith hadith, {required DateTime now}) async {
+    final current = await _readRecentMaps();
     final updated = [
-      hadith,
-      ...current.where((h) => h.id != hadith.id),
-    ].take(maxRecent).map((h) => h.toMap()).toList();
+      {...hadith.toMap(), _fetchedAtField: now.toIso8601String()},
+      ...current.where((m) => m['id'] != hadith.id),
+    ].take(maxRecent).toList();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_recentKey, json.encode(updated));
   }
@@ -120,13 +136,30 @@ class HadithCacheRepository {
   }
 
   /// Hadith complet déjà en cache (récents ou hadith du jour).
-  Future<Hadith?> findById(String hadithId) async {
-    for (final h in await readRecent()) {
-      if (h.id == hadithId) return h;
+  ///
+  /// Avec [maxAge], ignore les copies plus anciennes, ainsi que celles sans
+  /// date (enregistrées par une version antérieure de l'app).
+  Future<Hadith?> findById(
+    String hadithId, {
+    required DateTime now,
+    Duration? maxAge,
+  }) async {
+    bool isUsable(Object? fetchedAt) {
+      if (maxAge == null) return true;
+      final date = DateTime.tryParse(fetchedAt is String ? fetchedAt : '');
+      return date != null && now.difference(date) <= maxAge;
+    }
+
+    for (final m in await _readRecentMaps()) {
+      if (m['id'] == hadithId && isUsable(m[_fetchedAtField])) {
+        return Hadith.fromMap(m);
+      }
     }
     final daily = await _readMap(_dailyKey);
     final hadith = daily?['hadith'];
-    if (hadith is Map<String, dynamic> && hadith['id'] == hadithId) {
+    if (hadith is Map<String, dynamic> &&
+        hadith['id'] == hadithId &&
+        isUsable(daily?['date'])) {
       return Hadith.fromMap(hadith);
     }
     return null;

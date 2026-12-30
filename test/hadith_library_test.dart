@@ -152,11 +152,10 @@ void main() {
       expect(page.items.first.hadithId, 'henc_20');
     });
 
-    test('retire la ponctuation orpheline en début de titre', () {
-      expect(HadithSummary.cleanTitle('! Dis-moi quelque chose\r'),
-          'Dis-moi quelque chose');
-      expect(HadithSummary.cleanTitle('» , Ô gens'), 'Ô gens');
-      expect(HadithSummary.cleanTitle('« Les actes »'), '« Les actes »');
+    test('garde le titre de la source tel quel, sans les \\r', () {
+      final summary =
+          HadithSummary.fromJson({'id': '1', 'title': '! Dis-moi…\r'});
+      expect(summary.title, '! Dis-moi…');
     });
 
     test('dernière page → hasMore faux', () {
@@ -210,6 +209,56 @@ void main() {
 
       final offline = _service(_server(offline: true));
       expect((await offline.getHadith('42')).id, 'henc_42');
+    });
+
+    test('copie récente servie sans réseau, rechargée après 30 jours',
+        () async {
+      final calls = <Uri>[];
+      await _service(_server()).getHadith('42');
+
+      await _service(_server(calls: calls), now: DateTime(2026, 12, 10))
+          .getHadith('42');
+      expect(calls, isEmpty);
+
+      final later = DateTime(2027, 1, 10);
+      await _service(_server(calls: calls), now: later).getHadith('42');
+      expect(calls, hasLength(1));
+
+      // La copie rechargée porte la nouvelle date.
+      await _service(_server(calls: calls), now: later).getHadith('42');
+      expect(calls, hasLength(1));
+    });
+
+    test('copie sans date (ancienne version de l’app) → rechargée', () async {
+      SharedPreferences.setMockInitialValues({
+        'henc_recent_v1': json.encode([
+          HadeethEncRepository.parseHadith(_oneJson('42')).toMap(),
+        ]),
+      });
+      final calls = <Uri>[];
+      await _service(_server(calls: calls)).getHadith('42');
+      expect(calls, hasLength(1));
+    });
+
+    test('hors ligne : copie de plus de 30 jours acceptée', () async {
+      await _service(_server()).getHadith('42');
+      final hadith =
+          await _service(_server(offline: true), now: DateTime(2027, 6, 1))
+              .getHadith('42');
+      expect(hadith.id, 'henc_42');
+    });
+
+    test('hadith retiré par la source (404) → copie supprimée', () async {
+      await _service(_server()).getHadith('42');
+      final service = _service(
+        MockClient((_) async => http.Response('""', 404)),
+        now: DateTime(2027, 6, 1),
+      );
+      await expectLater(
+        service.getHadith('42'),
+        throwsA(isA<HadeethEncException>()),
+      );
+      expect(await service.getRecent(), isEmpty);
     });
   });
 
@@ -336,6 +385,29 @@ void main() {
       expect(find.text('Réessayer'), findsOneWidget);
     });
 
+    testWidgets('« Lus récemment » recharge une copie trop ancienne',
+        (tester) async {
+      await tester.runAsync(() => _service(_server()).getHadith('42'));
+      final calls = <Uri>[];
+      await pumpAsync(
+        tester,
+        HadithLibraryScreen(
+          service: _service(_server(calls: calls), now: DateTime(2027, 6, 1)),
+        ),
+      );
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Titre 42'));
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(HadithDetailScreen), findsOneWidget);
+      expect(calls.where((u) => u.path.endsWith('/hadeeths/one/')),
+          hasLength(1));
+    });
+
     testWidgets('thème : sous-thèmes, liste et ouverture du détail',
         (tester) async {
       final service = _service(_server());
@@ -352,6 +424,7 @@ void main() {
       expect(find.text('Affiner par sous-thème'), findsOneWidget);
       expect(find.text('La foi en Allah · 113'), findsOneWidget);
       expect(find.text('Hadith 10'), findsOneWidget);
+      expect(find.textContaining('HadeethEnc.com'), findsOneWidget);
 
       await tester.tap(find.text('Hadith 10'));
       await tester.pump();

@@ -6,6 +6,7 @@ import '../models/hadith_category.dart';
 import '../models/hadith_category_tree.dart';
 import '../services/hadith_library_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/hadith_attribution.dart';
 import '../widgets/glass_widgets.dart';
 import '../widgets/hadith/grade_info_sheet.dart';
 import '../widgets/hadith/theme_visuals.dart';
@@ -59,7 +60,18 @@ class _HadithLibraryScreenState extends State<HadithLibraryScreen> {
   }
 
   Future<void> _openRecent(Hadith hadith) async {
-    await HadithDetailScreen.open(context, hadith);
+    final rawId = hadith.hadithNumber;
+    if (hadith.provider == HadithProvider.hadeethEnc && rawId != null) {
+      // Par identifiant : le service recharge la copie si elle a vieilli.
+      await HadithDetailScreen.openById(
+        context,
+        hadithId: rawId,
+        previewTitle: hadith.title,
+        service: widget.service,
+      );
+    } else {
+      await HadithDetailScreen.open(context, hadith);
+    }
     await _controller.refreshRecent();
   }
 
@@ -186,7 +198,7 @@ class _HadithLibraryScreenState extends State<HadithLibraryScreen> {
         padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
         sliver: SliverToBoxAdapter(
           child: Text(
-            'Contenu : Encyclopédie des hadiths traduits (HadeethEnc.com)',
+            HadithAttribution.hadeethEncContent,
             textAlign: TextAlign.center,
             style: textTheme.bodySmall?.copyWith(
               color: AppColors.textSecondary,

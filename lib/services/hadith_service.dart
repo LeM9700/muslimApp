@@ -64,7 +64,7 @@ class HadithService {
     );
     if (remote != null) {
       await _safe(() => _cache.writeDaily(dateKey, remote));
-      await _safe(() => _cache.addRecent(remote));
+      await _safe(() => _cache.addRecent(remote, now: _clock()));
       return HadithResult(remote);
     }
 
@@ -81,7 +81,7 @@ class HadithService {
       () => _fetchRandomFromRemote(excludeId).timeout(remoteTimeout),
     );
     if (remote != null) {
-      await _safe(() => _cache.addRecent(remote));
+      await _safe(() => _cache.addRecent(remote, now: _clock()));
       return HadithResult(remote);
     }
 

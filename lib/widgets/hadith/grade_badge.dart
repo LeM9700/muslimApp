@@ -55,17 +55,21 @@ class GradeBadge extends StatelessWidget {
   /// Degré obtenu grâce à d'autres chaînes (« li-ghayrihi »).
   final bool reinforced;
 
-  /// Jugement brut de la source, mis en avant dans la fiche explicative.
+  /// Jugement brut de la source, mis en avant dans la fiche explicative et
+  /// affiché tel quel si on ne sait pas le classer.
   final String? rawLabel;
 
   @override
   Widget build(BuildContext context) {
-    if (grade == HadithGrade.unknown) return const SizedBox.shrink();
+    final raw = rawLabel?.trim() ?? '';
+    final isUnknown = grade == HadithGrade.unknown;
+    if (isUnknown && raw.isEmpty) return const SizedBox.shrink();
+    final label = isUnknown ? raw : grade.label;
     final style = HadithGradeStyle.of(grade);
 
     return Semantics(
       button: true,
-      label: 'Degré d’authenticité : ${grade.label}. '
+      label: 'Degré d’authenticité : $label. '
           'Touchez pour comprendre les degrés.',
       excludeSemantics: true,
       child: Material(
@@ -98,8 +102,8 @@ class GradeBadge extends StatelessWidget {
                     Flexible(
                       child: Text(
                         reinforced
-                            ? '${grade.label} (renforcé)'
-                            : grade.label,
+                            ? '$label (renforcé)'
+                            : label,
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,

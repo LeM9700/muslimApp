@@ -12,14 +12,16 @@ import '../repositories/hadith_cache_repository.dart';
 ///   d'échec réseau, un cache expiré vaut mieux que rien.
 /// - Pages de liste : mémoïsées en mémoire pour la session (retour arrière
 ///   instantané, pas de requête répétée en changeant de thème).
-/// - Détail : cache disque (récents / hadith du jour), sinon API, puis
-///   ajouté aux récents pour la lecture hors connexion.
+/// - Détail : cache disque (récents / hadith du jour) de moins de
+///   [hadithMaxAge], sinon API, puis ajouté aux récents pour la lecture hors
+///   connexion. Sans réseau, une copie plus ancienne vaut mieux que rien.
 class HadithLibraryService {
   HadithLibraryService({
     HadeethEncRepository? remote,
     HadithCacheRepository? cache,
     DateTime Function()? clock,
     this.pageSize = 20,
+    this.hadithMaxAge = const Duration(days: 30),
   })  : _remote = remote ?? HadeethEncRepository(),
         _cache = cache ?? HadithCacheRepository(),
         _clock = clock ?? DateTime.now;
@@ -31,6 +33,10 @@ class HadithLibraryService {
   final HadithCacheRepository _cache;
   final DateTime Function() _clock;
   final int pageSize;
+
+  /// Âge au-delà duquel un hadith est rechargé, pour suivre les corrections
+  /// publiées par HadeethEnc (son API n'expose pas de numéro de version).
+  final Duration hadithMaxAge;
 
   HadithCategoryTree? _tree;
   final Map<String, HadithPage> _pages = {};
@@ -83,11 +89,27 @@ class HadithLibraryService {
 
   /// Hadith complet à partir de son identifiant HadeethEnc brut.
   Future<Hadith> getHadith(String rawId) async {
-    final cached = await _safe(() => _cache.findById('henc_$rawId'));
-    if (cached != null) return cached;
-    final hadith = await _remote.fetchHadith(rawId);
-    await _safe(() => _cache.addRecent(hadith));
-    return hadith;
+    final id = 'henc_$rawId';
+    final now = _clock();
+    final fresh = await _safe(
+      () => _cache.findById(id, now: now, maxAge: hadithMaxAge),
+    );
+    if (fresh != null) return fresh;
+
+    try {
+      final hadith = await _remote.fetchHadith(rawId);
+      await _safe(() => _cache.addRecent(hadith, now: now));
+      return hadith;
+    } on HadeethEncException catch (e) {
+      if (e.statusCode == 404) {
+        // Retiré par la source : on ne diffuse plus l'ancienne copie.
+        await _safe(() => _cache.removeRecent(id));
+        rethrow;
+      }
+      final stale = await _safe(() => _cache.findById(id, now: now));
+      if (stale != null) return stale;
+      rethrow;
+    }
   }
 
   /// Derniers hadiths lus (disponibles hors connexion).

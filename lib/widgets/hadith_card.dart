@@ -5,6 +5,7 @@ import '../screens/hadith_detail_screen.dart';
 import '../screens/hadith_library_screen.dart';
 import '../services/hadith_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/hadith_attribution.dart';
 import 'glass_widgets.dart';
 import 'hadith/grade_badge.dart';
 
@@ -128,6 +129,7 @@ class _HadithCardState extends State<HadithCard> {
   Widget _buildContent(BuildContext context, HadithResult result) {
     final hadith = result.hadith;
     final textTheme = Theme.of(context).textTheme;
+    final siteName = HadithAttribution.siteNameFor(hadith.provider);
     final showOfflineNote =
         result.isFallback && hadith.provider == HadithProvider.nawawiLocal;
 
@@ -203,6 +205,17 @@ class _HadithCardState extends State<HadithCard> {
                   ),
                 ),
               ],
+            ),
+          ),
+        if (siteName != null)
+          Padding(
+            // Aligné sur le texte de la référence (icône 16 + espace 6).
+            padding: const EdgeInsets.only(top: 2, left: 22),
+            child: Text(
+              'Source : $siteName',
+              style: textTheme.bodySmall?.copyWith(
+                color: AppColors.textSecondary,
+              ),
             ),
           ),
         if (showOfflineNote)
