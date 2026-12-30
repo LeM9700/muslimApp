@@ -67,6 +67,26 @@ void main() {
       expect(m.subject, 'Un hadith partagé depuis Deen');
     });
 
+    test('hadith HadeethEnc : rapporteur, degré brut et site cités', () {
+      const hadith = Hadith(
+        id: 'henc_1',
+        text: 'x',
+        narratorIntro: 'D’après Abû Hurayra :',
+        translation: '« Texte. »',
+        source: 'Rapporté par Muslim',
+        reviewed: true,
+        grade: 'Mursal',
+        provider: HadithProvider.hadeethEnc,
+      );
+      expect(
+        ShareContent.hadith(hadith).text,
+        'D’après Abû Hurayra :\n'
+        '« Texte. »\n'
+        '(Rapporté par Muslim · Mursal · HadeethEnc.com)\n\n'
+        '${ShareConfig.signature()}',
+      );
+    });
+
     test('hadith long : jamais tronqué dans le message', () {
       final long = Hadith(id: '2', text: _longText, source: '', reviewed: true);
       final m = ShareContent.hadith(long);
@@ -105,7 +125,16 @@ void main() {
 
     for (final (name, hadith) in [
       ('court', _hadith),
-      ('long', Hadith(id: '3', text: _longText, source: 'Source', reviewed: true)),
+      (
+        'long',
+        Hadith(
+          id: '3',
+          text: _longText,
+          source: 'Rapporté par Al-Bukhârî et Muslim',
+          reviewed: true,
+          provider: HadithProvider.hadeethEnc,
+        ),
+      ),
     ]) {
       testWidgets('carte hadith ($name) : 360×450 sans débordement', (tester) async {
         await tester.pumpWidget(MaterialApp(
@@ -114,7 +143,10 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(tester.getSize(find.byType(HadithShareCard)), const Size(360, 450));
         expect(find.text('Deen'), findsOneWidget);
-        if (name == 'long') expect(find.text('Suite dans le message'), findsOneWidget);
+        if (name == 'long') {
+          expect(find.text('Suite dans le message'), findsOneWidget);
+          expect(find.textContaining('HadeethEnc.com'), findsOneWidget);
+        }
       });
     }
 

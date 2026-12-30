@@ -1,6 +1,7 @@
 import '../config/share_config.dart';
 import '../models/hadith.dart';
 import '../models/hadith_grade.dart';
+import '../utils/hadith_attribution.dart';
 
 /// Texte prêt à partager.
 class ShareMessage {
@@ -20,16 +21,35 @@ class ShareContent {
   static const String quizInvitation =
       'Concurrençons-nous dans la science qu’Allah nous a offerte !';
 
-  /// Le hadith en entier (jamais tronqué : texte religieux), sa source,
-  /// son degré s'il est connu, puis la signature.
-  static ShareMessage hadith(Hadith hadith, {String? url = ShareConfig.appStoreUrl}) {
+  /// Référence, degré (libellé brut de la source s'il n'est pas classable)
+  /// et site d'origine. HadeethEnc demande à être cité à côté du texte.
+  static String hadithReference(Hadith hadith) {
     final grade = hadith.gradeLevel;
-    final source = [
-      if (hadith.source.trim().isNotEmpty) hadith.source.trim(),
-      if (grade != HadithGrade.unknown) grade.label,
-    ].join(' · ');
-    final text = StringBuffer()
-      ..writeln('« ${hadith.displayText.trim()} »')
+    final gradeLabel = grade == HadithGrade.unknown
+        ? hadith.grade?.trim() ?? ''
+        : grade.label;
+    return [
+      hadith.source.trim(),
+      gradeLabel,
+      HadithAttribution.siteNameFor(hadith.provider) ?? '',
+    ].where((part) => part.isNotEmpty).join(' · ');
+  }
+
+  /// Met [text] entre guillemets, sauf si la source l'a déjà fait.
+  static String quoted(String text) {
+    final clean = text.trim();
+    return clean.startsWith('«') ? clean : '« $clean »';
+  }
+
+  /// Le hadith en entier (jamais tronqué : texte religieux), introduction du
+  /// rapporteur comprise, sa référence, puis la signature.
+  static ShareMessage hadith(Hadith hadith, {String? url = ShareConfig.appStoreUrl}) {
+    final source = hadithReference(hadith);
+    final intro = hadith.narratorIntro?.trim() ?? '';
+    final text = StringBuffer();
+    if (intro.isNotEmpty) text.writeln(intro);
+    text
+      ..writeln(quoted(hadith.displayText))
       ..writeln(source.isEmpty ? '' : '($source)')
       ..writeln()
       ..write(ShareConfig.signature(url: url));

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../models/hadith.dart';
-import '../../models/hadith_grade.dart';
+import '../../services/share_content.dart';
 import '../../utils/app_theme.dart';
 import 'share_card_frame.dart';
 
@@ -33,7 +33,6 @@ class HadithShareCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (text, truncated) = excerpt(hadith.displayText);
-    final grade = hadith.gradeLevel;
     return ShareCardFrame(
       icon: Icons.auto_stories_outlined,
       label: 'Hadith',
@@ -42,7 +41,7 @@ class HadithShareCard extends StatelessWidget {
         children: [
           Expanded(
             child: Text(
-              '« $text »',
+              ShareContent.quoted(text),
               key: const ValueKey('share-hadith-text'),
               overflow: TextOverflow.fade,
               style: TextStyle(fontSize: fontSizeFor(text), height: 1.45),
@@ -59,11 +58,9 @@ class HadithShareCard extends StatelessWidget {
             ),
           const SizedBox(height: 10),
           Text(
-            [
-              if (hadith.source.trim().isNotEmpty) hadith.source.trim(),
-              if (grade != HadithGrade.unknown) grade.label,
-            ].join(' · '),
-            maxLines: 2,
+            ShareContent.hadithReference(hadith),
+            // Le site est en fin de ligne : 3 lignes pour ne pas le couper.
+            maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
           ),
