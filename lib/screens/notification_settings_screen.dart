@@ -3,21 +3,37 @@ import 'package:geolocator/geolocator.dart';
 
 import '../controllers/notification_settings_controller.dart';
 import '../models/adhan_mode.dart';
+import '../models/adhkar.dart';
+import '../models/calendar_settings.dart';
+import '../models/friday_reminders.dart';
+import '../models/night_prayer_settings.dart';
 import '../models/notification_settings.dart';
 import '../models/prayer_schedule.dart';
 import '../services/adhan_audio.dart';
+import 'fasting_screen.dart';
+import '../services/calendar_preferences.dart';
+import '../services/hijri_converter.dart';
+import '../services/night_prayer_calculator.dart';
+import '../services/prayer_notification_planner.dart';
 import '../services/prayer_notification_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/french_dates.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/settings_panel.dart';
 
 /// Réglages des notifications : rappels de prière, hadith et quiz.
 class NotificationSettingsScreen extends StatefulWidget {
-  const NotificationSettingsScreen({super.key, this.service, this.preview});
+  const NotificationSettingsScreen({
+    super.key,
+    this.service,
+    this.preview,
+    this.calendar,
+  });
 
   /// Injectables pour les tests.
   final PrayerNotificationService? service;
   final AdhanPlayback? preview;
+  final CalendarPreferences? calendar;
 
   static Future<void> open(BuildContext context) {
     return Navigator.of(context).push(
@@ -36,7 +52,9 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
     with WidgetsBindingObserver {
   late final NotificationSettingsController _controller =
       NotificationSettingsController(
-          service: widget.service, preview: widget.preview);
+          service: widget.service,
+          preview: widget.preview,
+          calendar: widget.calendar);
 
   @override
   void initState() {
@@ -92,7 +110,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                   if (AdhanAudioCatalog.isTestAudio) ...[
                     // [⚠️ PROD] Visible par les testeurs : un build TestFlight
                     // peut être soumis à l'App Store en deux clics.
-                    const _InlineMessage(
+                    const InlineNote(
                       icon: Icons.science_outlined,
                       text: 'Build de test : l’audio de l’adhan n’est pas '
                           'publiable. Ne pas soumettre ce build à l’App Store.',
@@ -105,6 +123,15 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                   ],
                   _buildPrayerSection(context),
                   const SizedBox(height: 16),
+                  _buildNightSection(context),
+                  const SizedBox(height: 16),
+                  _buildCalendarSection(context),
+                  const SizedBox(height: 16),
+                  // [⚠️ PROD] Android n'a plus de widgets d'écran verrouillé.
+                  if (Theme.of(context).platform == TargetPlatform.iOS) ...[
+                    _buildLockScreenSection(context),
+                    const SizedBox(height: 16),
+                  ],
                   _buildDailySection(context),
                   const SizedBox(height: 20),
                   _buildTestButton(),
@@ -124,7 +151,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
     final city = status.location?.cityName ?? '';
     final textTheme = Theme.of(context).textTheme;
 
-    return _Panel(
+    return SettingsPanel(
       title: 'Heures de prière',
       icon: Icons.mosque_outlined,
       children: [
@@ -143,7 +170,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
           ),
         ),
         if (_controller.notice == SettingsNotice.noLocation)
-          const _InlineMessage(
+          const InlineNote(
             icon: Icons.location_off_outlined,
             text: 'Activez la localisation ou choisissez une ville depuis '
                 'l’accueil : les horaires en dépendent.',
@@ -198,10 +225,248 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
             trailing: const Icon(Icons.chevron_right),
             onTap: busy ? null : () => _pickMethod(context, settings.methodId),
           ),
-          _CoverageNote(status: status),
+          _CoverageNote(status: status, calendar: _controller.calendar),
         ],
       ],
     );
+  }
+
+  Widget _buildNightSection(BuildContext context) {
+    final status = _controller.status!;
+    final night = status.settings.night;
+    final busy = _controller.isBusy;
+    final textTheme = Theme.of(context).textTheme;
+    final lastThird = status.tonightLastThird;
+
+    Widget slotTile(NightSlot slot, String subtitle) => ListTile(
+          key: ValueKey('night-${slot.name}'),
+          contentPadding: EdgeInsets.zero,
+          enabled: !busy,
+          title: Text(slot.label),
+          subtitle: Text(subtitle),
+          trailing: _ModeChip(mode: night.modeOf(slot)),
+          onTap: () => _pickNightMode(context, slot, night.modeOf(slot)),
+        );
+
+    return SettingsPanel(
+      title: 'Prière de nuit',
+      icon: Icons.nights_stay_outlined,
+      children: [
+        SwitchListTile.adaptive(
+          key: const ValueKey('night-switch'),
+          contentPadding: EdgeInsets.zero,
+          value: night.enabled,
+          onChanged: busy ? null : _controller.setNightEnabled,
+          title: const Text('Rappels de la prière de nuit'),
+          subtitle: const Text('Qiyam al-layl · tahajjud'),
+        ),
+        if (_controller.notice == SettingsNotice.nightNoLocation)
+          const InlineNote(
+            icon: Icons.location_off_outlined,
+            text: 'Activez la localisation ou choisissez une ville depuis '
+                'l’accueil : l’heure de la nuit en dépend.',
+          ),
+        if (night.enabled) ...[
+          const Divider(height: 20),
+          slotTile(
+            NightSlot.evening,
+            '${night.eveningDelayHours} h après l’Isha · encourage la prière '
+            'de nuit',
+          ),
+          if (night.evening != AdhanMode.off)
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<int>(
+                showSelectedIcon: false,
+                segments: [
+                  for (final h in NightPrayerSettings.eveningDelayChoices)
+                    ButtonSegment(value: h, label: Text('Isha + $h h')),
+                ],
+                selected: {night.eveningDelayHours},
+                onSelectionChanged:
+                    busy ? null : (s) => _controller.setEveningDelay(s.first),
+              ),
+            ),
+          const SizedBox(height: 4),
+          slotTile(
+            NightSlot.lastThird,
+            lastThird == null
+                ? 'Calculé entre le Maghrib et le Fajr'
+                : 'Cette nuit vers ${FrenchDates.time(lastThird)}',
+          ),
+          if (night.lastThird != AdhanMode.off) ...[
+            Text('Au plus tard avant le Fajr', style: textTheme.titleSmall),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<int>(
+                showSelectedIcon: false,
+                segments: [
+                  for (final m in NightPrayerSettings.fajrMarginChoices)
+                    ButtonSegment(
+                      value: m,
+                      label: Text(m == 0 ? 'Non' : '$m min'),
+                    ),
+                ],
+                selected: {night.fajrMarginMinutes},
+                onSelectionChanged:
+                    busy ? null : (s) => _controller.setFajrMargin(s.first),
+              ),
+            ),
+          ],
+          const SizedBox(height: 4),
+          slotTile(NightSlot.tarawih, _tarawihSubtitle(status)),
+        ],
+      ],
+    );
+  }
+
+  /// « Ce soir : 12e nuit de Ramadan » pendant le Ramadan.
+  String _tarawihSubtitle(NotificationStatus status) {
+    const base = '15 min après l’Isha, remplace le rappel du soir';
+    final today = status.today;
+    if (today == null) return base;
+    final hijri = NightPrayerCalculator.hijriOfNight(today,
+        adjustment: _controller.calendar.hijriAdjustment);
+    if (hijri == null || !hijri.isRamadan) return base;
+    return 'Ce soir : ${PrayerNotificationPlanner.ramadanNight(hijri)} · $base';
+  }
+
+  Widget _buildLockScreenSection(BuildContext context) {
+    final enabled = _controller.settings.lockScreenWidget;
+    final busy = _controller.isBusy;
+    final textTheme = Theme.of(context).textTheme;
+    return SettingsPanel(
+      title: 'Écran verrouillé',
+      icon: Icons.lock_clock_outlined,
+      children: [
+        SwitchListTile.adaptive(
+          key: const ValueKey('widget-switch'),
+          contentPadding: EdgeInsets.zero,
+          value: enabled,
+          onChanged: busy ? null : _controller.setLockScreenWidget,
+          title: const Text('Chronologie des prières'),
+          subtitle: const Text('Widget pour l’écran verrouillé (iOS 16 ou plus)'),
+        ),
+        if (_controller.notice == SettingsNotice.widgetNoLocation)
+          const InlineNote(
+            icon: Icons.location_off_outlined,
+            text: 'Activez la localisation ou choisissez une ville depuis '
+                'l’accueil : la chronologie en dépend.',
+          ),
+        if (enabled) ...[
+          const SizedBox(height: 4),
+          Text('Pour l’ajouter', style: textTheme.titleSmall),
+          const SizedBox(height: 4),
+          for (final (i, step) in const [
+            'Verrouillez l’iPhone, puis touchez longuement l’écran.',
+            'Touchez « Personnaliser », puis « Écran verrouillé ».',
+            'Touchez la zone des widgets et choisissez « Deen ».',
+          ].indexed)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Text('${i + 1}. $step', style: textTheme.bodyMedium),
+            ),
+          const InlineNote(
+            icon: Icons.info_outline,
+            text: 'Les horaires couvrent les 7 prochains jours et se mettent '
+                'à jour à chaque ouverture de Deen.',
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildCalendarSection(BuildContext context) {
+    final calendar = _controller.calendar;
+    final busy = _controller.isBusy;
+    final textTheme = Theme.of(context).textTheme;
+    final labels = DateLabels.of(DateTime.now(), calendar);
+
+    return SettingsPanel(
+      title: 'Calendrier',
+      icon: Icons.calendar_month_outlined,
+      children: [
+        const SizedBox(height: 4),
+        Text(labels.primary,
+            key: const ValueKey('calendar-primary'),
+            style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+        if (labels.secondary.isNotEmpty)
+          Text(labels.secondary,
+              key: const ValueKey('calendar-secondary'),
+              style: textTheme.bodyMedium
+                  ?.copyWith(color: AppColors.textSecondary)),
+        const SizedBox(height: 12),
+        Text('Afficher les dates en', style: textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<DateCalendar>(
+            showSelectedIcon: false,
+            segments: [
+              for (final c in DateCalendar.values)
+                ButtonSegment(value: c, label: Text(c.label)),
+            ],
+            selected: {calendar.primary},
+            onSelectionChanged:
+                busy ? null : (s) => _controller.setPrimaryCalendar(s.first),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text('Ajuster la date hégirienne', style: textTheme.titleSmall),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<int>(
+            showSelectedIcon: false,
+            segments: [
+              for (final d in CalendarSettings.adjustmentChoices)
+                ButtonSegment(
+                  value: d,
+                  label: Text(d == 0 ? '0' : '${d > 0 ? '+' : '−'}${d.abs()} j'),
+                ),
+            ],
+            selected: {calendar.hijriAdjustment},
+            onSelectionChanged:
+                busy ? null : (s) => _controller.setHijriAdjustment(s.first),
+          ),
+        ),
+        const InlineNote(
+          icon: Icons.info_outline,
+          text: 'Calendrier Umm al-Qura. Le début des mois suit souvent '
+              'l’observation de la lune : décalez d’un jour pour suivre '
+              'l’annonce de votre mosquée. Le Ramadan et les Tarawih suivent '
+              'ce réglage.',
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openFasting(BuildContext context) async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => FastingScreen(
+        service: widget.service,
+        calendar: widget.calendar,
+      ),
+    ));
+    await _controller.load();
+  }
+
+  Future<void> _pickNightMode(
+    BuildContext context,
+    NightSlot slot,
+    AdhanMode current,
+  ) async {
+    final picked = await showModalBottomSheet<AdhanMode>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      backgroundColor: const Color(0xFFFBF8FD),
+      builder: (context) => _NightModePicker(slot: slot, current: current),
+    );
+    if (picked != null && picked != current) {
+      await _controller.setNightMode(slot, picked);
+    }
   }
 
   String _methodSubtitle(NotificationStatus status) {
@@ -215,7 +480,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
   Widget _buildDailySection(BuildContext context) {
     final settings = _controller.settings;
     final busy = _controller.isBusy;
-    return _Panel(
+    return SettingsPanel(
       title: 'Rappels quotidiens',
       icon: Icons.notifications_none_rounded,
       children: [
@@ -232,6 +497,34 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
           onChanged: busy ? null : _controller.setQuizDaily,
           title: const Text('Quiz du jour'),
           subtitle: const Text('Chaque jour à 20 h'),
+        ),
+        for (final period in AdhkarPeriod.values)
+          SwitchListTile.adaptive(
+            key: ValueKey('adhkar-${period.name}'),
+            contentPadding: EdgeInsets.zero,
+            value: settings.adhkar.has(period),
+            onChanged: busy ? null : (on) => _controller.setAdhkar(period, on),
+            title: Text(period.title),
+            subtitle: Text(period.when),
+          ),
+        for (final reminder in FridayReminder.values)
+          SwitchListTile.adaptive(
+            key: ValueKey('friday-${reminder.name}'),
+            contentPadding: EdgeInsets.zero,
+            value: settings.friday.has(reminder),
+            onChanged: busy ? null : (on) => _controller.setFriday(reminder, on),
+            title: Text(reminder.label),
+            subtitle: Text(reminder.when),
+          ),
+        ListTile(
+          key: const ValueKey('fasting-entry'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Jeûnes surérogatoires'),
+          subtitle: Text(settings.fasting.enabled
+              ? 'Rappel la veille, après l’Isha'
+              : 'Arafat, Achoura, jours blancs…'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: busy ? null : () => _openFasting(context),
         ),
       ],
     );
@@ -286,66 +579,15 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
   }
 }
 
-class _Panel extends StatelessWidget {
-  const _Panel({
-    required this.title,
-    required this.icon,
-    required this.children,
-  });
-
-  final String title;
-  final IconData icon;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    // Material (et non Container décoré) : les ListTile y dessinent leur
-    // effet d'appui ; sur un fond décoré, l'appui n'avait aucun retour.
-    return Material(
-      color: Colors.white.withValues(alpha: 0.78),
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: Colors.white.withValues(alpha: 0.9)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Semantics(
-              header: true,
-              child: Row(
-                children: [
-                  Icon(icon, color: AppColors.copper, size: 22),
-                  const SizedBox(width: 8),
-                  Text(
-                    title,
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 4),
-            ...children,
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _CoverageNote extends StatelessWidget {
-  const _CoverageNote({required this.status});
+  const _CoverageNote({required this.status, required this.calendar});
   final NotificationStatus status;
+  final CalendarSettings calendar;
 
   @override
   Widget build(BuildContext context) {
     if (status.calendarUnavailable) {
-      return const _InlineMessage(
+      return const InlineNote(
         icon: Icons.cloud_off_outlined,
         text: 'Horaires indisponibles hors connexion. Les rappels seront '
             'programmés dès que Deen pourra se connecter.',
@@ -353,42 +595,11 @@ class _CoverageNote extends StatelessWidget {
     }
     final until = status.coveredUntil;
     if (until == null || !status.hasPermission) return const SizedBox.shrink();
-    return _InlineMessage(
+    return InlineNote(
       icon: Icons.event_available_outlined,
-      text: 'Rappels programmés jusqu’au ${FrenchDates.dayMonth(until)}. '
+      text: 'Rappels programmés jusqu’au '
+          '${DateLabels.inSentence(until, calendar)}. '
           'Ils se prolongent automatiquement à chaque ouverture de Deen.',
-    );
-  }
-}
-
-class _InlineMessage extends StatelessWidget {
-  const _InlineMessage({required this.icon, required this.text});
-  final IconData icon;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      liveRegion: true,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, size: 18, color: AppColors.textSecondary),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                text,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: AppColors.textSecondary,
-                      fontSize: 13,
-                    ),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -565,6 +776,44 @@ class _ModeChip extends StatelessWidget {
         Text(mode.label,
             style: TextStyle(color: color, fontWeight: FontWeight.w600)),
         const Icon(Icons.chevron_right, color: AppColors.textSecondary),
+      ],
+    );
+  }
+}
+
+/// Choix du mode d'un créneau de nuit : jamais d'adhan.
+class _NightModePicker extends StatelessWidget {
+  const _NightModePicker({required this.slot, required this.current});
+
+  final NightSlot slot;
+  final AdhanMode current;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      shrinkWrap: true,
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 24),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          child: Text(slot.label, style: Theme.of(context).textTheme.titleLarge),
+        ),
+        for (final mode in NightPrayerSettings.allowedModes)
+          ListTile(
+            leading: Icon(
+              _iconFor(mode),
+              color: mode == current
+                  ? AppColors.emeraldDark
+                  : AppColors.textSecondary,
+            ),
+            title: Text(mode.label),
+            subtitle: Text(mode.description),
+            selected: mode == current,
+            trailing: mode == current
+                ? const Icon(Icons.check, color: AppColors.emeraldDark)
+                : null,
+            onTap: () => Navigator.of(context).pop(mode),
+          ),
       ],
     );
   }

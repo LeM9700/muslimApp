@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       test_audio_url:
-        description: "Adhan de TEST (URL https) intégré à CE build uniquement, jamais commité. Vide = sons du repo."
+        description: "OBLIGATOIRE tant que les sons d'adhan du repo sont de substitution : URL https d'un adhan de TEST, intégré à CE build uniquement (jamais commité). Vide = sons du repo (build App Store)."
         required: false
         default: ''
       test_audio_short:
@@ -25,6 +25,7 @@ concurrency:
 
 env:
   BUNDLE_ID: com.elboazzati.muslimapp
+  WIDGET_BUNDLE_ID: com.elboazzati.muslimapp.PrayerWidget
 
 jobs:
   build-and-upload:
@@ -85,7 +86,22 @@ jobs:
       # sans audio de test).
       - name: Check adhan audio is publishable
         if: ${{ !inputs.test_audio_url }}
-        run: scripts/adhan/check_release_audio.sh
+        run: |
+          if ! scripts/adhan/check_release_audio.sh; then
+            echo "::error::Sons d'adhan non publiables. Pour un build de TEST, relancez le workflow en remplissant « test_audio_url » (URL https d'un adhan). Pour l'App Store, préparez les vrais sons : scripts/adhan/README.md"
+            exit 1
+          fi
+
+      # Même logique pour les adhkar : un build App Store exige des textes
+      # relus. Les builds de test (avec test_audio_url) passent, avec un
+      # bandeau « en cours de relecture » dans l'app.
+      - name: Check adhkar are reviewed
+        if: ${{ !inputs.test_audio_url }}
+        run: |
+          if ! scripts/adhkar/check_reviewed.sh; then
+            echo "::error::Adhkar non relus. Après relecture, passer \"reviewed\": true dans assets/adhkar/adhkar_fr.json."
+            exit 1
+          fi
 
       - name: Restore Firebase config files
         env:
@@ -101,7 +117,16 @@ jobs:
           IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
           IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_WIDGET_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROVISIONING_PROFILE_BASE64 }}
         run: |
+          # [⚠️ PROD] L'extension du widget a son propre identifiant, donc
+          # son propre profil. Message clair plutôt qu'un échec de signature
+          # obscur au moment de l'archive.
+          if [ -z "$IOS_WIDGET_PROVISIONING_PROFILE_BASE64" ]; then
+            echo "::error::Secret IOS_WIDGET_PROVISIONING_PROFILE_BASE64 manquant (profil App Store de $WIDGET_BUNDLE_ID, avec l'App Group). Voir scripts/ios/WIDGET_SETUP.md"
+            exit 1
+          fi
+
           KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
           CERT_PATH="$RUNNER_TEMP/dist.p12"
@@ -126,6 +151,31 @@ jobs:
           echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
           echo "Installed profile: $PROFILE_NAME ($PROFILE_UUID)"
 
+          WIDGET_PROFILE_PATH="$RUNNER_TEMP/widget.mobileprovision"
+          echo "$IOS_WIDGET_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$WIDGET_PROFILE_PATH"
+          security cms -D -i "$WIDGET_PROFILE_PATH" > "$RUNNER_TEMP/widget.plist"
+          WIDGET_PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" "$RUNNER_TEMP/widget.plist")
+          WIDGET_PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print Name" "$RUNNER_TEMP/widget.plist")
+          cp "$WIDGET_PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/$WIDGET_PROFILE_UUID.mobileprovision"
+          echo "WIDGET_PROFILE_NAME=$WIDGET_PROFILE_NAME" >> "$GITHUB_ENV"
+          echo "Installed widget profile: $WIDGET_PROFILE_NAME ($WIDGET_PROFILE_UUID)"
+
+          # Les deux profils doivent porter l'App Group partagé, sinon le
+          # widget ne voit jamais les horaires (aucune erreur à l'exécution).
+          for plist in "$RUNNER_TEMP/profile.plist" "$RUNNER_TEMP/widget.plist"; do
+            if ! /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.security.application-groups" "$plist" | grep -q "group.com.elboazzati.muslimapp"; then
+              echo "::error::Le profil $(/usr/libexec/PlistBuddy -c 'Print Name' "$plist") n'inclut pas l'App Group group.com.elboazzati.muslimapp. Régénérez-le (scripts/ios/WIDGET_SETUP.md)."
+              exit 1
+            fi
+          done
+
+          # L'app déclare l'entitlement « Time Sensitive » : son profil doit
+          # l'inclure, sinon l'archive échoue avec une erreur peu lisible.
+          if ! /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.usernotifications.time-sensitive" "$RUNNER_TEMP/profile.plist" >/dev/null 2>&1; then
+            echo "::error::Le profil de l'app n'inclut pas « Time Sensitive Notifications ». Cochez la capacité sur $BUNDLE_ID puis régénérez le profil (scripts/ios/WIDGET_SETUP.md, étape 2)."
+            exit 1
+          fi
+
       - name: Configure manual signing for Release
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -138,6 +188,15 @@ jobs:
           CODE_SIGN_IDENTITY = Apple Distribution
           CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Distribution
           PROVISIONING_PROFILE_SPECIFIER = $PROFILE_NAME
+          EOF
+
+          # Extension du widget : même équipe, son propre profil.
+          cat >> ios/PrayerWidget/PrayerWidgetRelease.xcconfig <<EOF
+          CODE_SIGN_STYLE = Manual
+          DEVELOPMENT_TEAM = $APPLE_TEAM_ID
+          CODE_SIGN_IDENTITY = Apple Distribution
+          CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Distribution
+          PROVISIONING_PROFILE_SPECIFIER = $WIDGET_PROFILE_NAME
           EOF
 
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
@@ -157,6 +216,8 @@ jobs:
             <dict>
               <key>$BUNDLE_ID</key>
               <string>$PROFILE_NAME</string>
+              <key>$WIDGET_BUNDLE_ID</key>
+              <string>$WIDGET_PROFILE_NAME</string>
             </dict>
             <key>uploadSymbols</key>
             <true/>

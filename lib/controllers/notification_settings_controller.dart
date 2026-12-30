@@ -1,26 +1,46 @@
 import 'package:flutter/foundation.dart';
 
 import '../models/adhan_mode.dart';
+import '../models/adhkar.dart';
+import '../models/calendar_settings.dart';
+import '../models/friday_reminders.dart';
+import '../models/night_prayer_settings.dart';
 import '../models/notification_settings.dart';
 import '../models/prayer_schedule.dart';
 import '../services/adhan_audio.dart';
+import '../services/calendar_preferences.dart';
 import '../services/prayer_notification_service.dart';
 
 /// Message ponctuel à afficher après une action (bandeau / snackbar).
-enum SettingsNotice { none, permissionDenied, noLocation, testSent }
+///
+/// [nightNoLocation] : même cause que [noLocation], affichée dans la
+/// section « Prière de nuit » (là où l'utilisateur a agi).
+enum SettingsNotice {
+  none,
+  permissionDenied,
+  noLocation,
+  nightNoLocation,
+  widgetNoLocation,
+  testSent,
+}
 
 /// État et actions de l'écran « Notifications ».
 class NotificationSettingsController extends ChangeNotifier {
   NotificationSettingsController({
     PrayerNotificationService? service,
     AdhanPlayback? preview,
+    CalendarPreferences? calendar,
   })  : _service = service ?? PrayerNotificationService.instance,
-        _previewFactory = _factoryFor(preview);
+        _calendar = calendar ?? CalendarPreferences.instance,
+        _previewFactory = _factoryFor(preview) {
+    _calendar.addListener(_notify);
+  }
 
   static AdhanPlayback Function() _factoryFor(AdhanPlayback? preview) =>
       preview == null ? JustAudioAdhanPlayback.new : () => preview;
 
   final PrayerNotificationService _service;
+  final CalendarPreferences _calendar;
 
   /// Lecteur d'aperçu créé à la première écoute (pas de player natif
   /// alloué pour rien si l'utilisateur n'écoute jamais).
@@ -46,13 +66,33 @@ class NotificationSettingsController extends ChangeNotifier {
     final s = _status;
     if (s == null || s.hasPermission) return false;
     return _notice == SettingsNotice.permissionDenied ||
-        s.settings.prayersEnabled;
+        s.settings.prayersEnabled ||
+        s.settings.night.enabled ||
+        s.settings.fasting.enabled ||
+        s.settings.friday.isActive ||
+        s.settings.adhkar.isActive;
   }
 
   Future<void> load() async {
+    await _calendar.load();
     _status = await _service.status();
     _notify();
   }
+
+  /// Préférences de calendrier (partagées avec l'accueil).
+  CalendarSettings get calendar => _calendar.settings;
+
+  Future<void> setPrimaryCalendar(DateCalendar primary) =>
+      _setCalendar(calendar.copyWith(primary: primary));
+
+  /// L'ajustement déplace aussi le Ramadan : on reprogramme.
+  Future<void> setHijriAdjustment(int days) =>
+      _setCalendar(calendar.copyWith(hijriAdjustment: days));
+
+  Future<void> _setCalendar(CalendarSettings next) => _run(() async {
+        await _calendar.update(next);
+        await _service.reschedule(force: true);
+      });
 
   void clearNotice() {
     if (_notice == SettingsNotice.none) return;
@@ -72,6 +112,75 @@ class NotificationSettingsController extends ChangeNotifier {
           EnableOutcome.noLocation => SettingsNotice.noLocation,
         };
       });
+
+  /// Active ou désactive la prière de nuit (section dédiée).
+  Future<void> setNightEnabled(bool enabled) => _run(() async {
+        if (!enabled) {
+          await _updateNight(settings.night.copyWith(enabled: false));
+          return;
+        }
+        final outcome = await _service.enableNightPrayer();
+        _notice = switch (outcome) {
+          EnableOutcome.enabled => SettingsNotice.none,
+          EnableOutcome.permissionDenied => SettingsNotice.permissionDenied,
+          EnableOutcome.noLocation => SettingsNotice.nightNoLocation,
+        };
+      });
+
+  /// Rappel du vendredi (al-Kahf ou Jumu‘a).
+  Future<void> setFriday(FridayReminder reminder, bool enabled) =>
+      _run(() async {
+        if (!enabled) {
+          await _service.updateSettings(
+              settings.copyWith(friday: settings.friday.toggle(reminder, false)));
+          return;
+        }
+        _notice = switch (await _service.enableFriday(reminder)) {
+          EnableOutcome.enabled => SettingsNotice.none,
+          EnableOutcome.permissionDenied => SettingsNotice.permissionDenied,
+          EnableOutcome.noLocation => SettingsNotice.noLocation,
+        };
+      });
+
+  /// Rappel des adhkar du matin ou du soir.
+  Future<void> setAdhkar(AdhkarPeriod period, bool enabled) => _run(() async {
+        if (!enabled) {
+          await _service.updateSettings(
+              settings.copyWith(adhkar: settings.adhkar.toggle(period, false)));
+          return;
+        }
+        _notice = switch (await _service.enableAdhkar(period)) {
+          EnableOutcome.enabled => SettingsNotice.none,
+          EnableOutcome.permissionDenied => SettingsNotice.permissionDenied,
+          EnableOutcome.noLocation => SettingsNotice.noLocation,
+        };
+      });
+
+  /// Chronologie des prières sur l'écran verrouillé (widget iOS).
+  Future<void> setLockScreenWidget(bool enabled) => _run(() async {
+        if (!enabled) {
+          await _service
+              .updateSettings(settings.copyWith(lockScreenWidget: false));
+          return;
+        }
+        final outcome = await _service.enableLockScreenWidget();
+        if (outcome == EnableOutcome.noLocation) {
+          _notice = SettingsNotice.widgetNoLocation;
+        }
+      });
+
+  /// Mode d'un créneau de nuit (Désactivé, Silencieux ou Notification).
+  Future<void> setNightMode(NightSlot slot, AdhanMode mode) =>
+      _run(() => _updateNight(settings.night.withMode(slot, mode)));
+
+  Future<void> setEveningDelay(int hours) => _run(() =>
+      _updateNight(settings.night.copyWith(eveningDelayHours: hours)));
+
+  Future<void> setFajrMargin(int minutes) => _run(() =>
+      _updateNight(settings.night.copyWith(fajrMarginMinutes: minutes)));
+
+  Future<void> _updateNight(NightPrayerSettings night) =>
+      _service.updateSettings(settings.copyWith(night: night));
 
   /// Profil actif, `null` = réglage personnalisé.
   AdhanPreset? get activePreset => AdhanPreset.matching(settings.modes);
@@ -170,6 +279,7 @@ class NotificationSettingsController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _calendar.removeListener(_notify);
     _preview?.dispose();
     super.dispose();
   }
